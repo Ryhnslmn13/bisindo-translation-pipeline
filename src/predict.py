@@ -49,7 +49,7 @@ def predict_video_with_confidence(
     device: torch.device,
     max_len: int = 30,
     target_len: int = TARGET_LEN,
-) -> Tuple[str, List[Tuple[str, float]]]:
+) -> Tuple[str, float, List[float]]:
     """Translate a sign language video into text with per-token confidence.
 
     The video is processed through the complete feature extraction pipeline
@@ -65,10 +65,12 @@ def predict_video_with_confidence(
         target_len: Number of frames to resample each video to.
 
     Returns:
-        ``(sentence, token_confidences)`` where
+        ``(sentence, sentence_confidence, token_confidences)`` where
 
         * ``sentence`` is the full predicted sentence string.
-        * ``token_confidences`` is a list of ``(word, confidence)`` tuples.
+        * ``sentence_confidence`` is the mean confidence across generated
+          tokens.
+        * ``token_confidences`` is a list of per-token confidence values.
 
     Raises:
         ValueError: If the video cannot be opened or contains no frames.
@@ -105,8 +107,10 @@ def predict_video_with_confidence(
             input_token = top_token
 
     sentence = " ".join(words)
-    token_confidences = list(zip(words, confidences))
-    return sentence, token_confidences
+    sentence_confidence = (
+        sum(confidences) / len(confidences) if confidences else 0.0
+    )
+    return sentence, sentence_confidence, confidences
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +159,7 @@ def main() -> None:
     print(f"Model loaded from {args.model}")
 
     print(f"\nProcessing video: {args.video}")
-    sentence, token_confs = predict_video_with_confidence(
+    sentence, sentence_confidence, token_confs = predict_video_with_confidence(
         video_path=args.video,
         model=model,
         word2idx=word2idx,
@@ -165,8 +169,9 @@ def main() -> None:
     )
 
     print(f"\nPrediction: {sentence}")
+    print(f"\nConfidence: {sentence_confidence * 100:.2f}%")
     print("\nPer-token confidence:")
-    for word, conf in token_confs:
+    for word, conf in zip(sentence.split(), token_confs):
         print(f"  {word:<25} {conf:.4f}")
 
 

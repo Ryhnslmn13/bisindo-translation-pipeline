@@ -32,8 +32,8 @@ def temporal_stretch(seq: np.ndarray, factor: float | None = None) -> np.ndarray
     """Randomly stretch or compress the temporal dimension of *seq*.
 
     A factor > 1.0 slows the sequence down (more frames sampled), while
-    a factor < 1.0 speeds it up.  The output is subsequently resampled back
-    to the original length using uniform index selection.
+    a factor < 1.0 speeds it up.  The output length is determined by the
+    stretch factor; batches are padded by the dataset collator.
 
     Args:
         seq:    Keypoint sequence, shape ``(T, D)``.
@@ -41,35 +41,33 @@ def temporal_stretch(seq: np.ndarray, factor: float | None = None) -> np.ndarray
                 ``Uniform(0.8, 1.2)`` is used.
 
     Returns:
-        Stretched / compressed sequence with the same number of frames as *seq*.
+        Stretched / compressed sequence.
     """
     if factor is None:
         factor = np.random.uniform(0.8, 1.2)
     T = len(seq)
     new_len = max(1, int(T * factor))
     idx = np.linspace(0, T - 1, new_len).astype(int)
-    stretched = seq[idx]
-    # Resample back to original length
-    idx_back = np.linspace(0, new_len - 1, T).astype(int)
-    return stretched[idx_back]
+    return seq[idx]
 
 
 def frame_drop(seq: np.ndarray, drop_rate: float = 0.1) -> np.ndarray:
-    """Randomly zero-out a fraction of frames in *seq*.
+    """Randomly remove a fraction of frames from *seq*.
 
     Simulates temporary occlusion or tracking loss.
 
     Args:
         seq:       Keypoint sequence, shape ``(T, D)``.
-        drop_rate: Probability of dropping each frame (setting it to zero).
+        drop_rate: Probability of dropping each frame.
 
     Returns:
-        Sequence with some frames zeroed, same shape as *seq*.
+        Sequence with dropped frames removed. If every frame is selected for
+        removal, the original sequence is returned.
     """
-    mask = np.random.rand(len(seq)) > drop_rate          # True = keep
-    result = seq.copy()
-    result[~mask] = 0.0
-    return result
+    keep = np.random.rand(len(seq)) > drop_rate
+    if keep.sum() == 0:
+        return seq
+    return seq[keep]
 
 
 def augment(seq: np.ndarray) -> np.ndarray:
@@ -83,7 +81,7 @@ def augment(seq: np.ndarray) -> np.ndarray:
         seq: Keypoint sequence, shape ``(T, D)``.
 
     Returns:
-        Augmented sequence, same shape as *seq*.
+        Augmented sequence.
     """
     if np.random.rand() < 0.5:
         seq = spatial_jitter(seq)

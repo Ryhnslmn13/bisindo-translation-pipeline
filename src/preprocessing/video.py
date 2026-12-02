@@ -145,8 +145,7 @@ def normalize(seq: np.ndarray) -> np.ndarray:
         Normalised array of the same shape.
     """
     mean = seq.mean(axis=0)
-    std = seq.std(axis=0)
-    std[std == 0] = 1.0  # guard against constant features
+    std = seq.std(axis=0) + 1e-6
     return (seq - mean) / std
 
 
