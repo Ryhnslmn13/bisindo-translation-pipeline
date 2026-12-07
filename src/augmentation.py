@@ -11,21 +11,32 @@ and are called inside SignDataset.__getitem__ during training.
 import numpy as np
 
 
-def spatial_jitter(seq: np.ndarray, sigma: float = 0.01) -> np.ndarray:
-    """Add Gaussian noise to every coordinate in *seq*.
+def spatial_jitter(seq: np.ndarray, sigma: float = 0.02) -> np.ndarray:
+    """Add Gaussian noise to detected (non-zero) coordinates in *seq*.
 
     Simulates small, natural variations in the signer's position or
-    imperfect landmark detection.
-
-    Args:
-        seq:   Keypoint sequence, shape ``(T, D)``.
-        sigma: Standard deviation of the Gaussian noise.
-
-    Returns:
-        Jittered sequence, same shape as *seq*.
+    imperfect landmark detection while keeping undetected landmarks at zero.
     """
+    mask = seq != 0
     noise = np.random.normal(0, sigma, seq.shape).astype(seq.dtype)
-    return seq + noise
+    return seq + noise * mask
+
+
+def spatial_scale(seq: np.ndarray, low: float = 0.85, high: float = 1.15) -> np.ndarray:
+    """Uniformly scale coordinates in *seq* to simulate camera distance variation."""
+    factor = np.float32(np.random.uniform(low, high))
+    return seq * factor
+
+
+def spatial_shift(seq: np.ndarray, sigma: float = 0.05) -> np.ndarray:
+    """Apply a random (dx, dy) translation to all detected landmarks in *seq*."""
+    T, D = seq.shape
+    pts = seq.reshape(T, D // 3, 3).copy()
+    valid = np.any(pts != 0, axis=2, keepdims=True)
+    shift = np.zeros((1, 1, 3), dtype=seq.dtype)
+    shift[0, 0, :2] = np.random.normal(0, sigma, size=2).astype(seq.dtype)
+    pts = pts + shift * valid
+    return pts.reshape(T, D)
 
 
 def temporal_stretch(seq: np.ndarray, factor: float | None = None) -> np.ndarray:
@@ -75,14 +86,18 @@ def augment(seq: np.ndarray) -> np.ndarray:
 
     This is the convenience function used by :class:`~src.dataset.SignDataset`.
     Each augmentation is applied with 50 % probability so that not every
-    sample receives all three transforms.
+    sample receives all transforms.
 
     Args:
-        seq: Keypoint sequence, shape ``(T, D)``.
+        seq: Keypoint position sequence, shape ``(T, RAW_DIM)``.
 
     Returns:
         Augmented sequence.
     """
+    if np.random.rand() < 0.5:
+        seq = spatial_scale(seq)
+    if np.random.rand() < 0.5:
+        seq = spatial_shift(seq)
     if np.random.rand() < 0.5:
         seq = spatial_jitter(seq)
     if np.random.rand() < 0.5:

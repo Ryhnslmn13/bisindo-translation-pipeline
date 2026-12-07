@@ -15,6 +15,12 @@ Environment variables (all optional — fall back to src/config.py defaults):
     BISINDO_FEATURE_DIR  Path to pre-extracted .npz feature files
 """
 
+import os
+import sys
+
+# Allow running directly via `python src/train.py` from the project root
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -29,6 +35,7 @@ from src.config import (
     HIDDEN_DIM,
     BATCH_SIZE,
     LEARNING_RATE,
+    WEIGHT_DECAY,
     NUM_EPOCHS,
     EARLY_STOPPING_PATIENCE,
     PAD_TOKEN,
@@ -92,9 +99,9 @@ def validate(model, val_loader, criterion, device) -> float:
     total_loss = 0.0
 
     with torch.no_grad():
-        for src, trg in val_loader:
+        for src, src_lengths, trg in val_loader:
             src, trg = src.to(device), trg.to(device)
-            out = model(src, trg)                          # (batch, S-1, vocab_size)
+            out = model(src, trg, src_lengths=src_lengths) # (batch, S-1, vocab_size)
 
             vocab_size = out.shape[-1]
             out = out.reshape(-1, vocab_size)
@@ -117,19 +124,17 @@ def train() -> None:
     pad_idx    = word2idx[PAD_TOKEN]
 
     # --- Data ---
-    import os
     train_data = np.load(os.path.join(FEATURE_DIR, "train.npz"), allow_pickle=True)
     val_data   = np.load(os.path.join(FEATURE_DIR, "val.npz"),   allow_pickle=True)
-    test_data  = np.load(os.path.join(FEATURE_DIR, "test.npz"),  allow_pickle=True)
 
     train_loader, val_loader, _ = build_dataloaders(
-        train_data, val_data, test_data, pad_idx=pad_idx, batch_size=BATCH_SIZE
+        train_data=train_data, val_data=val_data, pad_idx=pad_idx, batch_size=BATCH_SIZE
     )
 
     # --- Model ---
     model = build_model(vocab_size, INPUT_DIM, HIDDEN_DIM).to(DEVICE)
     criterion = nn.CrossEntropyLoss(ignore_index=pad_idx)
-    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE)
+    optimizer = optim.Adam(model.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     early = EarlyStopping(patience=EARLY_STOPPING_PATIENCE)
 
     print(f"Device: {DEVICE}")
@@ -144,11 +149,11 @@ def train() -> None:
         model.train()
         epoch_loss = 0.0
 
-        for src, trg in train_loader:
+        for src, src_lengths, trg in train_loader:
             src, trg = src.to(DEVICE), trg.to(DEVICE)
             optimizer.zero_grad()
 
-            out = model(src, trg)
+            out = model(src, trg, src_lengths=src_lengths)
             vocab_size_out = out.shape[-1]
             loss = criterion(out.reshape(-1, vocab_size_out), trg[:, 1:].reshape(-1))
             loss.backward()

@@ -26,6 +26,7 @@ from src.config import (
     HAND_MODEL_PATH,
     POSE_DIM,
     HAND_DIM,
+    RAW_DIM,
     TARGET_LEN,
 )
 
@@ -89,10 +90,17 @@ def extract_keypoints(frame: np.ndarray) -> np.ndarray:
         pose_kp = np.array(pts, dtype=np.float32).flatten()
 
     # --- Hand keypoints (21 landmarks × 3 coords × 2 hands) ---
+    # Slot 0 = Left hand, Slot 1 = Right hand (fallback to detection index)
     hand_kp = np.zeros(HAND_DIM, dtype=np.float32)
     for hand_idx, hand_landmarks in enumerate(hand_result.hand_landmarks[:2]):
-        pts = [[lm.x, lm.y, lm.z] for lm in hand_landmarks]
         offset = hand_idx * 21 * 3
+        if hand_result.handedness and hand_idx < len(hand_result.handedness):
+            label = hand_result.handedness[hand_idx][0].category_name
+            if label == "Left":
+                offset = 0
+            elif label == "Right":
+                offset = 21 * 3
+        pts = [[lm.x, lm.y, lm.z] for lm in hand_landmarks]
         hand_kp[offset : offset + 21 * 3] = np.array(pts, dtype=np.float32).flatten()
 
     return np.concatenate([pose_kp, hand_kp])  # shape: (RAW_DIM,)
@@ -116,19 +124,103 @@ def temporal_resample(seq: np.ndarray, target_len: int = TARGET_LEN) -> np.ndarr
     return seq[idx]
 
 
+def interpolate_missing_hands(seq: np.ndarray, max_gap: int = 3) -> np.ndarray:
+    """Linearly interpolate short hand-tracking dropouts up to *max_gap* frames.
+
+    Longer gaps are left as zeros so undetected hands are not hallucinated.
+    """
+    seq = seq.copy()
+    hand_dim_single = 21 * 3
+    for start in (POSE_DIM, POSE_DIM + hand_dim_single):
+        end = start + hand_dim_single
+        hand = seq[:, start:end]
+        valid_idx = np.where(np.any(hand != 0, axis=1))[0]
+        if len(valid_idx) < 2:
+            continue
+        for i in range(len(valid_idx) - 1):
+            t0, t1 = valid_idx[i], valid_idx[i + 1]
+            gap = t1 - t0 - 1
+            if 0 < gap <= max_gap:
+                for step in range(1, gap + 1):
+                    alpha = step / (gap + 1)
+                    hand[t0 + step] = (1.0 - alpha) * hand[t0] + alpha * hand[t1]
+    return seq
+
+
+def body_normalize(seq: np.ndarray) -> np.ndarray:
+    """Normalize pose and hand coordinates relative to mid-shoulder and shoulder width.
+
+    Detected landmarks are translated so mid-shoulder is at (0, 0, 0) and
+    scaled by 2D shoulder width.  Undetected (all-zero) hands remain zero.
+    """
+    seq = seq.copy()
+    T = len(seq)
+    hand_dim_single = 21 * 3
+
+    pose = seq[:, :POSE_DIM].reshape(T, 33, 3)
+    lh = seq[:, POSE_DIM : POSE_DIM + hand_dim_single].reshape(T, 21, 3)
+    rh = seq[:, POSE_DIM + hand_dim_single :].reshape(T, 21, 3)
+
+    # First pass: find a valid fallback (center, scale) from the sequence
+    last_center = np.zeros(3, dtype=np.float32)
+    last_scale = np.float32(1.0)
+    for t in range(T):
+        if np.any(pose[t] != 0):
+            last_center = (pose[t, 11] + pose[t, 12]) / 2.0
+            s = np.linalg.norm(pose[t, 11, :2] - pose[t, 12, :2])
+            if s > 1e-4:
+                last_scale = np.float32(s)
+            break
+
+    for t in range(T):
+        if np.any(pose[t] != 0):
+            center = (pose[t, 11] + pose[t, 12]) / 2.0
+            s = np.linalg.norm(pose[t, 11, :2] - pose[t, 12, :2])
+            scale = np.float32(s) if s > 1e-4 else last_scale
+            last_center, last_scale = center, scale
+            pose[t] = (pose[t] - center) / scale
+        else:
+            center, scale = last_center, last_scale
+
+        if np.any(lh[t] != 0):
+            lh[t] = (lh[t] - center) / scale
+        if np.any(rh[t] != 0):
+            rh[t] = (rh[t] - center) / scale
+
+    return np.concatenate(
+        [pose.reshape(T, POSE_DIM), lh.reshape(T, hand_dim_single), rh.reshape(T, hand_dim_single)],
+        axis=1,
+    )
+
+
 def compute_velocity(seq: np.ndarray) -> np.ndarray:
     """Append per-frame velocity (finite differences) to *seq*.
 
-    The velocity at frame 0 is defined as zero to preserve the shape.
+    The velocity at frame 0 and across missing-landmark transitions is zeroed
+    to avoid artificial spikes from tracking dropouts.
 
     Args:
-        seq: Array of shape ``(T, D)``.
+        seq: Array of shape ``(T, RAW_DIM)``.
 
     Returns:
-        Array of shape ``(T, 2*D)`` — ``[position | velocity]``.
+        Array of shape ``(T, 2*RAW_DIM)`` — ``[position | velocity]``.
     """
     vel = np.diff(seq, axis=0)
     vel = np.vstack([np.zeros((1, seq.shape[1]), dtype=seq.dtype), vel])
+
+    hand_dim_single = 21 * 3
+    slices = [
+        (0, POSE_DIM),
+        (POSE_DIM, POSE_DIM + hand_dim_single),
+        (POSE_DIM + hand_dim_single, RAW_DIM),
+    ]
+    for start, end in slices:
+        if end <= seq.shape[1]:
+            valid = np.any(seq[:, start:end] != 0, axis=1)
+            pair_valid = np.zeros(len(seq), dtype=bool)
+            pair_valid[1:] = valid[1:] & valid[:-1]
+            vel[~pair_valid, start:end] = 0.0
+
     return np.concatenate([seq, vel], axis=1)
 
 
@@ -183,6 +275,7 @@ def process_video(path: str, target_len: int = TARGET_LEN) -> np.ndarray:
 
     seq = np.array(frames_kp, dtype=np.float32)   # (T, RAW_DIM)
     seq = temporal_resample(seq, target_len)       # (target_len, RAW_DIM)
+    seq = interpolate_missing_hands(seq)           # (target_len, RAW_DIM)
+    seq = body_normalize(seq)                      # (target_len, RAW_DIM)
     seq = compute_velocity(seq)                    # (target_len, INPUT_DIM)
-    seq = normalize(seq)                           # (target_len, INPUT_DIM)
     return seq

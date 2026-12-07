@@ -129,7 +129,7 @@ def main() -> None:
         random_state=RANDOM_SEED, stratify=df["sentence"],
     )
     val_df, test_df = train_test_split(
-        temp_df, test_size=0.5,
+        temp_df, test_size=round(1 - val_frac, 6),
         random_state=RANDOM_SEED, stratify=temp_df["sentence"],
     )
 

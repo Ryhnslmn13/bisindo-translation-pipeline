@@ -10,6 +10,8 @@ Given a decoder hidden state and the full encoder output sequence, this
 module computes a context vector as a weighted sum of encoder outputs.
 """
 
+from typing import Optional
+
 import torch
 import torch.nn as nn
 
@@ -34,6 +36,7 @@ class BahdanauAttention(nn.Module):
         self,
         hidden: torch.Tensor,
         encoder_outputs: torch.Tensor,
+        mask: Optional[torch.Tensor] = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute context vector and attention weights.
 
@@ -42,6 +45,8 @@ class BahdanauAttention(nn.Module):
                              ``(1, batch, hidden_dim)``.
             encoder_outputs: All encoder outputs of shape
                              ``(batch, T, hidden_dim)``.
+            mask:            Optional boolean mask of shape ``(batch, T)``
+                             where ``True`` indicates valid (non-padded) frames.
 
         Returns:
             ``(context, attention_weights)`` where
@@ -58,6 +63,9 @@ class BahdanauAttention(nn.Module):
                 self.W1(encoder_outputs) + self.W2(hidden)
             )
         )  # (batch, T, 1)
+
+        if mask is not None:
+            score = score.masked_fill(~mask.unsqueeze(-1), -1e9)
 
         attention_weights = torch.softmax(score, dim=1)  # (batch, T, 1)
         context = (attention_weights * encoder_outputs).sum(dim=1, keepdim=True)

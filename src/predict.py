@@ -16,7 +16,11 @@ sentence together with per-token confidence scores.
 
 import argparse
 import os
+import sys
 from typing import Dict, List, Tuple
+
+# Allow running directly via `python src/predict.py` from the project root
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import torch
 import torch.nn.functional as F
@@ -27,6 +31,7 @@ from src.config import (
     MODEL_PATH,
     INPUT_DIM,
     HIDDEN_DIM,
+    MAX_DECODE_LEN,
     TARGET_LEN,
     PAD_TOKEN,
     SOS_TOKEN,
@@ -47,7 +52,7 @@ def predict_video_with_confidence(
     word2idx: Dict[str, int],
     idx2word: Dict[int, str],
     device: torch.device,
-    max_len: int = 30,
+    max_len: int = MAX_DECODE_LEN,
     target_len: int = TARGET_LEN,
 ) -> Tuple[str, float, List[float]]:
     """Translate a sign language video into text with per-token confidence.
@@ -139,8 +144,8 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-len",
         type=int,
-        default=30,
-        help="Maximum number of output tokens (default: 30).",
+        default=MAX_DECODE_LEN,
+        help=f"Maximum number of output tokens (default: {MAX_DECODE_LEN}).",
     )
     return parser.parse_args()
 
@@ -155,7 +160,7 @@ def main() -> None:
     vocab_size = len(word2idx)
 
     model = build_model(vocab_size, INPUT_DIM, HIDDEN_DIM).to(DEVICE)
-    model.load_state_dict(torch.load(args.model, map_location=DEVICE))
+    model.load_state_dict(torch.load(args.model, map_location=DEVICE, weights_only=True))
     print(f"Model loaded from {args.model}")
 
     print(f"\nProcessing video: {args.video}")

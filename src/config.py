@@ -49,12 +49,15 @@ INPUT_DIM = RAW_DIM * 2        # 450  (position + velocity)
 # Model hyperparameters
 # ---------------------------------------------------------------------------
 HIDDEN_DIM = 256
+DROPOUT = 0.3
+MAX_DECODE_LEN = 30
 
 # ---------------------------------------------------------------------------
 # Training hyperparameters
 # ---------------------------------------------------------------------------
 BATCH_SIZE = 32
 LEARNING_RATE = 1e-4
+WEIGHT_DECAY = 1e-4
 NUM_EPOCHS = 100
 EARLY_STOPPING_PATIENCE = 10
 

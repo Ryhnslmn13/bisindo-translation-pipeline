@@ -20,7 +20,11 @@ Loads the best model checkpoint and vocabulary from the paths defined in
 """
 
 import os
+import sys
 from typing import Dict, List, Tuple
+
+# Allow running directly via `python src/evaluate.py` from the project root
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import jiwer
 import numpy as np
@@ -34,6 +38,7 @@ from src.config import (
     MODEL_PATH,
     INPUT_DIM,
     HIDDEN_DIM,
+    MAX_DECODE_LEN,
     BATCH_SIZE,
     PAD_TOKEN,
     SOS_TOKEN,
@@ -115,7 +120,7 @@ def greedy_decode(
     word2idx: Dict[str, int],
     idx2word: Dict[int, str],
     device: torch.device,
-    max_len: int = 20,
+    max_len: int = MAX_DECODE_LEN,
 ) -> str:
     """Greedily decode a single keypoint sequence into a sentence string.
 
@@ -179,10 +184,10 @@ def run_evaluation(
     bleu1_list, bleu2_list, bleu4_list = [], [], []
     wer_list, exact_list = [], []
 
-    for src, trg in test_loader:
+    for src, src_lengths, trg in test_loader:
         src = src.to(device)
         for i in range(len(src)):
-            pred = greedy_decode(src[i], model, word2idx, idx2word, device)
+            pred = greedy_decode(src[i, :src_lengths[i]], model, word2idx, idx2word, device)
 
             ref_ids   = trg[i].numpy()
             ref_words = [idx2word.get(int(t), "") for t in ref_ids]
@@ -225,16 +230,14 @@ def evaluate() -> None:
     vocab_size = len(word2idx)
     pad_idx    = word2idx[PAD_TOKEN]
 
-    train_data = np.load(os.path.join(FEATURE_DIR, "train.npz"), allow_pickle=True)
-    val_data   = np.load(os.path.join(FEATURE_DIR, "val.npz"),   allow_pickle=True)
-    test_data  = np.load(os.path.join(FEATURE_DIR, "test.npz"),  allow_pickle=True)
+    test_data = np.load(os.path.join(FEATURE_DIR, "test.npz"), allow_pickle=True)
 
     _, _, test_loader = build_dataloaders(
-        train_data, val_data, test_data, pad_idx=pad_idx, batch_size=BATCH_SIZE
+        test_data=test_data, pad_idx=pad_idx, batch_size=BATCH_SIZE
     )
 
     model = build_model(vocab_size, INPUT_DIM, HIDDEN_DIM).to(DEVICE)
-    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE))
+    model.load_state_dict(torch.load(MODEL_PATH, map_location=DEVICE, weights_only=True))
     print(f"Loaded model from {MODEL_PATH}")
 
     run_evaluation(model, test_loader, word2idx, idx2word, DEVICE)
